@@ -141,6 +141,8 @@ BasicCommands.objects.func = function(commandHandler)
     return @ret
 end function
 
+FtpFileCommands = {}
+
 FileCommands = {}
 
 PComputerCommands = {}
@@ -164,6 +166,8 @@ PComputerCommands.getfile.func = function(commandHandler)
     end function
     return @ret
 end function
+
+FtpComputerCommands = {}
 
 ComputerCommands = {}
 
@@ -207,6 +211,72 @@ ShellCommands.jump.func = function(commandHandler)
 end function
 
 LocalCommands = {}
+LocalCommands.remote = {"description": "Hack remote IP. [IP] [Port] [(Optional) InjectArg]"}
+LocalCommands.remote.func = function(commandHandler)
+    ret = function(args)
+        if not self.metaxploit then return "metaxploit.so not loaded!"
+        if len(args) <= 1 then return "Usage: [IP] [Port] [(Optional) InjectArg]"
+        ip = args[0]
+        if nslookup(ip) != "IP not found" then ip = nslookup(ip)
+        port = to_int(args[1])
+        if not port isa number then return ""
+        if len(args) >= 3 then injectArg = args[2] else injectArg = ""
+        netSession = self.metaxploit.net_use(ip, port)
+        if typeof(netSession) != "NetSession" then netSession = self.metaxploit.net_use(ip, port) //To respawn certain kernel library.
+        if typeof(netSession) != "NetSession" then return "Unable to establish net session."
+        metaLib = netSession.dump_lib
+        if not metaLib then return "Unable to dump metalib."
+        forceLocal = false
+        while true
+            exploits = self.queryExploit(metaLib.version, metaLib.lib_name)
+            if (not exploits) or forceLocal then
+                exploits = self.scanMetaLib(metaLib)
+                forceLocal = true
+            end if
+            if not exploits then return print("Unable to scan for exploits.")
+            results = []
+            for e in exploits.memorys
+                print("<color=red>" + e.key + "</color>")
+                for value in e.value
+                    print(char(9) + "<color=white>" + value + "</color>")
+                    object = metaLib.overflow(e.key, value, injectArg)
+                    if (typeof(object) != "shell") and (typeof(object) != "computer") and (typeof(object) != "file") and (typeof(object) != "pcomputer") and (typeof(object) != "ftpshell") then continue
+                    ips = libs.checkIp(object, targetIp, targetPort, current.router)
+                    if not ips then continue
+                    result = {"object":object, "user":libs.checkAccess(libs.toFile(object)), "addr":e.key, "valn":value, "localIp":ips.localIp, "publicIp":ips.publicIp, "router":ips.router}
+                    results.push(result)
+                end for
+            end for
+            toPrint = ""
+            for result in results
+                globals.objects.push(result)
+                toPrint = toPrint + result.user + ":" + typeof(result.object) + " " + result.publicIp + " " + result.localIp + " " + result.addr + " " + result.valn + char(10)
+            end for
+            print(format_columns(toPrint))
+            print("Type ""objects"" command to use exploit.")
+            if not forceLocal then
+                print("Perform a force local scan may find more exploits.")
+                select = user_input("Enter ""f"" to force a local scan> ", false, true)
+                if not lower(select) == "f" then break
+                forceLocal = true
+                continue
+            end if
+            break
+        end while
+    end function
+    return @ret
+end function
+LocalCommands.local = {"description": "Hack local library. [Path] [(Optional) InjectArg]"}
+LocalCommands.local.func = function(commandHandler)
+    ret = function(args)
+        if not self.metaxploit then return "metaxploit.so not loaded!"
+        if len(args) <= 0 then return "Usage: [Path] [(Optional) InjectArg]"
+        libPath = args[0]
+        if len(args) >= 2 then injectArg = args[1] else injectArg = ""
+
+    end function
+    return @ret
+end function
 LocalCommands.brute = {"description": "Bruteforce NPC password with rainbow table."}
 LocalCommands.brute.func = function(commandHandler)
     ret = function(args)
@@ -261,6 +331,82 @@ end function
 ObjectHandler = {}
 ObjectHandler.unwarp = function(self)
     return null
+end function
+
+FtpFileHandler = new ObjectHandler  //FIXME
+FtpFileHandler.init = function(self, ftpfile, publicIp, localIp)
+    self.classID = "FtpFileHandler"
+    self.path = ftpfile.path
+    self.ftpfiles = {ftpfile.path: ftpfile}
+    self.publicIp = publicIp
+    self.localIp = localIp
+    while file.parent
+        self.files[file.parent.path] = file.parent
+        file = file.parent
+    end while
+    return self.refresh
+end function
+FtpFileHandler.unwarp = function(self)
+    return self.ftpfile
+end function
+FtpFileHandler.getAbsPath = function(self, path)
+    return get_abs_path(path, self.currentPath)
+end function
+FtpFileHandler.currentPath = function(self)
+    return self.path
+end function
+FtpFileHandler.changeDir = function(self, path)
+    self.refresh
+    if not hasIndex(self.ftpfiles, self.getAbsPath(path)) then return false
+    self.path = self.getAbsPath(path)
+    return true
+end function
+FtpFileHandler.refresh = function(self)
+    self.enumerateFileSystem.removeDeletedFile
+    self.user = self.getUser
+    if not hasIndex(self.files, self.currentPath) then self.path = "/" //Always exists.
+    if not hasIndex(self.files, "/") then exit("<color=red>OH NO '/' PATH INVALID KURO RUINED EVERYONE'S SCRIPT AGAIN.</color>")
+    return self
+end function
+FtpFileHandler.removeDeletedFile = function(self)
+    for filePath in indexes(self.files)
+        if self.files[filePath].name == null then remove(self.files, filePath)
+    end for
+    return self
+end function
+FtpFileHandler.enumerateFileSystem = function(self)
+    lst = values(self.files)
+    i = 0
+    while i < len(lst)
+        if lst[i].is_folder and lst[i].has_permission("r") then lst = lst + lst[i].get_folders + lst[i].get_files
+        self.files[lst[i].path] = lst[i]
+        i = i + 1
+    end while
+    return self
+end function
+FtpFileHandler.canAccessEntireFileSystem = function(self)
+    for file in value(self.files)
+        if (not file.has_permission("r")) or (not file.has_permission("w")) then return false
+    end for
+    return true
+end function
+FtpFileHandler.getUser = function(self)
+    if self.isRoot then return "root"
+    if not hasIndex(self.files, "/home") then return "unknown"
+    found = false
+    for filePath in indexes(self.files)
+        if filePath[:6] != "/home/" then continue
+        found = true
+        if self.files[filePath].has_permission("r") and self.files[filePath].has_permission("w") then return self.files[filePath].name
+    end for
+    if found then return "guest"
+    return "unknown"
+end function
+FtpFileHandler.isRoot = function(self)
+    return self.canAccessEntireFileSystem
+end function
+FtpFileHandler.isGuest = function(self)
+    return not self.isRoot
 end function
 
 FileHandler = new ObjectHandler
@@ -339,7 +485,7 @@ FileHandler.isGuest = function(self)
     return not self.isRoot
 end function
 
-PComputerHandler = new ObjectHandler
+PComputerHandler = new ObjectHandler //FIXME
 PComputerHandler.init = function(self, pcomputer, publicIp, localIp)
     self.path = "NULL"
     self.publicIp = publicIp
@@ -354,6 +500,17 @@ PComputerHandler.unwarp = function(self)
 end function
 PComputerHandler.currentPath = function(self)
     return self.path
+end function
+
+FtpComputerHandler = new FtpFileHandler //FIXME
+FtpComputerHandler.init = function(self, ftpcomputer, publicIp, localIp)
+    self.ftpcomputer = ftpcomputer
+    super.init(ftpcomputer.File("/"), publicIp, localIp)
+    self.classID = "FtpComputerHandler"
+    return self
+end function
+FtpShellHandler.unwarp = function(self)
+    return self.ftpcomputer
 end function
 
 ComputerHandler = new FileHandler
@@ -405,10 +562,10 @@ ComputerHandler.isGuest = function(self)
     return self.computer.connect_wifi(" ", " ", " ", " ") == "connect_wifi: permission denied. Guest users can not execute this method"
 end function
 
-FtpShellHandler = new ComputerHandler
-FtpShellHandler.init = function(self, ftpshell)
+FtpShellHandler = new FtpComputerHandler //FIXME
+FtpShellHandler.init = function(self, ftpshell, publicIp, localIp)
     self.ftpshell = ftpshell
-    super.init(ftpshell.host_computer)
+    super.init(ftpshell.host_computer, publicIp, localIp)
     self.classID = "FtpShellHandler"
     return self
 end function
@@ -432,6 +589,7 @@ end function
 
 LocalHandler = new ShellHandler
 LocalHandler.init = function(self)
+    self.exploits = {}
     self.metaxploit = include_lib(current_path + "/metaxploit.so")
     if typeof(self.metaxploit) != "MetaxploitLib" then self.metaxploit = null
     self.crypto = include_lib(current_path + "/crypto.so")
@@ -443,6 +601,32 @@ LocalHandler.init = function(self)
     super.init(get_shell)
     self.classID = "LocalHandler"
     return self
+end function
+LocalHandler.scanMetaLib = function(self, metaLib)
+    if not self.metaxploit then return null
+    ret = {}
+    ret.lib_name = lib_name(@metaLib)
+    ret.version = version(@metaLib)
+    ret.memorys = {}
+    memorys = self.metaxploit.scan(@metaLib)
+    for memory in memorys
+        addresses = split(self.metaxploit.scan_address(@metaLib, memory), "Unsafe check:")
+        ret.memorys[memory] = []
+        for address in addresses
+            if address == addresses[0] then continue
+            value = address[indexOf(address, "<b>") + 3:indexOf(address, "</b>")].replace("\n", "")
+            ret.memorys[memory] = ret.memorys[memory] + [value]
+        end for
+    end for
+    if not hasIndex(self.exploits, ret.lib_name) then self.exploits[ret.lib_name] = {}
+    self.exploits[ret.lib_name][ret.version] = ret
+    return ret
+end function
+LocalHandler.queryExploit = function(self, libVersion, libName)
+    if not self.metaxploit then return null
+    if not hasIndex(self.exploit, libName) then return null
+    if not hasIndex(self.exploit[libName], libVersion) then return null
+    return self.exploits[libName][libVersion]
 end function
 LocalHandler.currentPath = function(self)
     self.path = current_path
